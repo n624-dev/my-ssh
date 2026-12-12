@@ -1,9 +1,11 @@
 using System.Runtime.InteropServices;
+using MySsh.Infrastructure;
 
 namespace MySsh.App;
 
-// Used only between Terminal.Gui sessions. OpenSSH retains control of password
-// input, while its prompts are kept out of the shell's normal screen/history.
+// Used only between Terminal.Gui sessions. Without askpass, OpenSSH retains
+// control of password input; with askpass, my-ssh reads the answers here. Either
+// way the prompts are kept out of the shell's normal screen/history.
 internal sealed class AuthenticationScreen : IDisposable
 {
     private readonly nint _outputHandle;
@@ -40,6 +42,8 @@ internal sealed class AuthenticationScreen : IDisposable
     internal static async Task<T> RunAsync<T>(Func<Task<T>> connect)
     {
         using var screen = new AuthenticationScreen();
+        // In askpass mode my-ssh reads the answers itself on this screen.
+        using var presenter = OpenSsh.Askpass is { } broker ? ConsoleAskpassPresenter.Attach(broker) : null;
         return await connect().ConfigureAwait(false);
     }
 

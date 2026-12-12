@@ -8,7 +8,9 @@ internal static class FileManagerSession
 {
     internal static async Task RunAsync(Connection connection, SettingsStore settings)
     {
-        using var interactions = new TerminalInteractionQueue();
+        // With askpass, ssh never needs the terminal: transfers authenticate
+        // while the file manager keeps running (docs/ssh-authentication.md).
+        using var interactions = new TerminalInteractionQueue(direct: OpenSsh.Askpass is not null);
         await using var local = new LocalFileSystem();
         var connect = SftpFileSystem.ConnectAsync(connection, CancellationToken.None, interactions);
         await using var remote = await AuthenticateUntilCompletedAsync(interactions, connect);
@@ -69,6 +71,7 @@ internal static class FileManagerSession
             try
             {
                 using var window = new FileManagerWindow(connection, local, remote, state, settings, transfers);
+                TuiAskpassPresenter.StatusLine = window.SetConnectionMessage;
                 Application.Top.Add(window);
                 if (snapshot is not null) window.RestoreInteractionState(snapshot);
                 if (connectionMessage is not null) window.SetConnectionMessage(connectionMessage);
@@ -95,7 +98,11 @@ internal static class FileManagerSession
                 snapshot = window.CaptureInteractionState();
                 window.CaptureBrowserState();
             }
-            finally { UiSessionCleanup.Run(settings.SaveState, Program.ShutdownUi); }
+            finally
+            {
+                TuiAskpassPresenter.StatusLine = null;
+                UiSessionCleanup.Run(settings.SaveState, Program.ShutdownUi);
+            }
 
             if (requestedEditor is not null)
             {
@@ -150,6 +157,22 @@ internal static class FileManagerSession
 
     private static async Task<T> AuthenticateUntilCompletedAsync<T>(TerminalInteractionQueue interactions, Task<T> task)
     {
+        if (interactions.IsDirect && OpenSsh.Askpass is { } broker)
+        {
+            // No Terminal.Gui screen is running here. Show the authentication
+            // screen only if ssh actually asks something or prints a message.
+            while (!task.IsCompleted)
+            {
+                if (broker.HasPendingWork)
+                    await AuthenticationScreen.RunAsync(async () =>
+                    {
+                        await Task.WhenAny(task).ConfigureAwait(false);
+                        return true;
+                    }).ConfigureAwait(false);
+                else await Task.WhenAny(task, Task.Delay(10)).ConfigureAwait(false);
+            }
+            return await task.ConfigureAwait(false);
+        }
         while (!task.IsCompleted)
         {
             if (interactions.HasPending) await AuthenticatePendingAsync(interactions);

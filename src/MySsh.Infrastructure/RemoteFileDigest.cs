@@ -50,10 +50,21 @@ internal static class RemoteFileDigest
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false)
         };
-        foreach (var argument in new[] { "-T", "-a", "-x", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+        // This helper must never interrupt the user. Without askpass it runs in
+        // batch mode. With askpass it may reuse a passphrase the user already
+        // typed in this run, but every other question is declined, and password
+        // authentication is disabled so no empty password reaches the server.
+        var broker = OpenSsh.Askpass;
+        var authentication = broker is null
+            ? new[] { "-oBatchMode=yes" }
+            : new[] { "-oPasswordAuthentication=no", "-oKbdInteractiveAuthentication=no" };
+        foreach (var argument in new[] { "-T", "-a", "-x" }.Concat(authentication).Concat(new[] {
+            "-oStrictHostKeyChecking=yes",
             "-oClearAllForwardings=yes", "-oConnectTimeout=5", "-oConnectionAttempts=1",
             "-oServerAliveInterval=15", "-oServerAliveCountMax=2", "-l", connection.User,
-            connection.Host, Command() }) info.ArgumentList.Add(argument);
+            connection.Host, Command() })) info.ArgumentList.Add(argument);
+        using var registration = broker?.Register(interactive: false);
+        registration?.Apply(info);
         var input = path + "\0" + (length + 1).ToString(CultureInfo.InvariantCulture) + "\n";
         return await RunAsync(info, TimeSpan.FromSeconds(315), ct, input).ConfigureAwait(false);
     }

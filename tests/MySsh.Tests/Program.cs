@@ -3,6 +3,10 @@ using System.Text.Json;
 using MySsh.Core;
 using MySsh.Infrastructure;
 
+// AskpassTests start this executable as SSH_ASKPASS, exactly like OpenSSH starts my-ssh.
+if (AskpassClient.IsRequested)
+    return await AskpassClient.RunAsync(args);
+
 if (args.Length == 2 && args[0] == "--digest-helper")
     return await RemoteDigestTests.RunHelperAsync(args[1]);
 

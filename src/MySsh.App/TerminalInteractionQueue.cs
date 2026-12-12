@@ -16,6 +16,14 @@ internal sealed class TerminalInteractionQueue : IConnectionInteraction, IDispos
     private IRequest? _active;
     private bool _disposed;
 
+    /// <summary>
+    /// Direct mode is used with askpass: ssh never needs the terminal, so
+    /// handshakes start immediately and nothing is ever pending here.
+    /// </summary>
+    public TerminalInteractionQueue(bool direct = false) => IsDirect = direct;
+
+    public bool IsDirect { get; }
+
     public bool HasPending
     {
         get { lock (_sync) return _pending.Any(request => !request.IsCompleted); }
@@ -24,6 +32,11 @@ internal sealed class TerminalInteractionQueue : IConnectionInteraction, IDispos
     public Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> connect, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connect);
+        if (IsDirect)
+        {
+            lock (_sync) ObjectDisposedException.ThrowIf(_disposed, this);
+            return Task.Run(() => connect(cancellationToken), cancellationToken);
+        }
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
