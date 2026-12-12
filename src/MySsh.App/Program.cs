@@ -8,9 +8,15 @@ namespace MySsh.App;
 internal static class Program
 {
     private static Encoding? _previousOutputEncoding;
+    private static IDisposable? _tuiAskpass;
 
     public static async Task<int> Main(string[] args)
     {
+        // OpenSSH started this executable as SSH_ASKPASS: answer and exit
+        // without touching the terminal (docs/ssh-authentication.md).
+        if (AskpassClient.IsRequested) return await AskpassClient.RunAsync(args);
+
+        AskpassBroker? askpass = null;
         try
         {
             string? settingsDirectory = null;
@@ -24,7 +30,9 @@ internal static class Program
             else if (args.Length != 0)
                 throw new ArgumentException("Usage: my-ssh [--config-dir <directory>]");
 
-            await OpenSsh.EnsureAvailableAsync(CancellationToken.None);
+            var version = await OpenSsh.GetVersionAsync(CancellationToken.None);
+            askpass = StartAskpass(version);
+            OpenSsh.Askpass = askpass;
             using var settings = new SettingsStore(settingsDirectory);
 
             while (true)
@@ -57,6 +65,24 @@ internal static class Program
             Console.Error.WriteLine("my-ssh failed: " + ex.Message);
             return 1;
         }
+        finally
+        {
+            OpenSsh.Askpass = null;
+            if (askpass is not null) await askpass.DisposeAsync();
+        }
+    }
+
+    // Askpass mode needs SSH_ASKPASS_REQUIRE (OpenSSH 8.4+). Otherwise, or if
+    // MYSSH_TERMINAL_AUTH=1, ssh keeps reading the terminal as before.
+    internal static AskpassBroker? StartAskpass(Version? version)
+    {
+        if (Environment.GetEnvironmentVariable("MYSSH_TERMINAL_AUTH") == "1") return null;
+        if (version is null || version < OpenSsh.AskpassRequireVersion) return null;
+        try { return AskpassBroker.Start(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return null;
+        }
     }
 
     internal static void InitializeUi()
@@ -76,10 +102,12 @@ internal static class Program
             RestoreOutputEncoding();
             throw;
         }
+        _tuiAskpass = OpenSsh.Askpass?.Attach(new TuiAskpassPresenter());
     }
 
     internal static void ShutdownUi()
     {
+        Interlocked.Exchange(ref _tuiAskpass, null)?.Dispose();
         try { Application.Shutdown(); }
         finally
         {
